@@ -43,19 +43,24 @@ Results land in `results/eval_1thread/<bag>_<window>_1t/<algo>/`:
 ### Eval summary (single-thread)
 
 Sorted by mean frame time. Peak RSS = process peak memory.
+Window: `auto_record_20260716_075831` 15–155s, `OMP/TBB_NUM_THREADS=1`.
+`ff_lins` used `--cpus none` (no `taskset`); others used `taskset -c 0`.
+FF-LINS `[Frame Time]` is per keyframe/FGO (~680), not every lidar scan.
 
 | algo | RSS peak (MB) | avg ms | max ms | frames |
 |------|---------------|--------|--------|--------|
-| voxel_map_plus | 205.6 | 3.00 | 3.74 | 1384 |
-| super_lio | 186.2 | 7.03 | 11.49 | 1381 |
-| pv_lio | 327.0 | 7.95 | 11.68 | 1383 |
-| rvoxelmap | 367.6 | 9.47 | 16.08 | 1384 |
-| point_lio | 208.1 | 12.70 | 19.39 | 1384 |
-| fast_lio | 315.7 | 13.25 | 32.91 | 1383 |
-| dlio | 215.3 | 13.55 | 32.73 | 1365 |
-| faster_lio | 283.4 | 14.63 | 36.66 | 1396 |
-| bievr | 449.8 | 22.43 | 83.92 | 1394 |
-| akf_lio | 245.1 | 106.25 | 148.96 | 1384 |
+| voxel_map_plus | 209.0 | 3.09 | 4.25 | 1384 |
+| se3_lio | 288.9 | 6.69 | 16.71 | 1394 |
+| super_lio | 182.9 | 7.15 | 9.75 | 1381 |
+| pv_lio | 331.0 | 8.02 | 9.99 | 1383 |
+| rvoxelmap | 376.9 | 10.87 | 17.67 | 1384 |
+| point_lio | 205.7 | 12.91 | 19.65 | 1384 |
+| fast_lio | 321.8 | 13.15 | 26.66 | 1383 |
+| faster_lio | 175.8 | 20.17 | 43.59 | 1396 |
+| ff_lins | 1148.9 | 20.64 | 40.32 | 680 |
+| bievr | 452.2 | 23.33 | 83.32 | 1394 |
+| dlio | 485.1 | 53.13 | 141.87 | 1365 |
+| akf_lio | 263.0 | 107.05 | 148.35 | 1384 |
 
 ## Online run (algorithm + RViz)
 
@@ -86,7 +91,20 @@ roslaunch $LIO_WS/launch/hesai/voxel_map_plus.launch
 roslaunch $LIO_WS/launch/hesai/rvoxelmap.launch
 roslaunch $LIO_WS/launch/hesai/super_lio.launch
 roslaunch $LIO_WS/launch/hesai/dlio.launch
+roslaunch $LIO_WS/launch/hesai/ff_lins.launch          # online topics
+# offline: roslaunch .../ff_lins.launch bag_path:=$BAG is_read_bag:=true rviz:=false
+roslaunch $LIO_WS/launch/hesai/se3_lio.launch
 ```
+
+### Newly added: FF-LINS / SE3-LIO
+
+| Algo | Status | Notes |
+|------|--------|-------|
+| `ff_lins` | ROS1, in `src/FF-LINS` | Native bag reader + Hesai `lidar_type: 4`. Config: `configs/hesai/ff_lins.yaml`. IMU expected **Front-Right-Down**. Dense cloud: `/cloud_registered`. |
+| `se3_lio` | ROS1, in `src/se3-lio` (catkin pkg `ros/`) | Build: `catkin build se3_lio --cmake-args -DLIDAR_TYPE=hesai`. Config: `configs/hesai/se3_lio.yaml`. Cloud: `/local/cloud_registered`. |
+
+- 新算法接入清单：[`docs/algo_adaptation_guide.md`](docs/algo_adaptation_guide.md)
+- Star 列表调研：[`docs/gdut_kyle_lio_stars.md`](docs/gdut_kyle_lio_stars.md)
 
 ### BIEVR (needs Ceres shared library path)
 
