@@ -1,0 +1,37 @@
+# Hesai outdoor config for SE3-LIO (build with -DLIDAR_TYPE=hesai)
+# Topics / extrinsics aligned with configs/hesai/common.yaml
+# q_exts is [w, x, y, z]
+
+imu_topic: "/fvs/imu_raw"
+lidar_topic: "/lidar_points"
+
+sensors:
+  imu:
+    acc_cov: 0.1
+    gyr_cov: 0.1
+    b_acc_cov: 0.0001
+    b_gyr_cov: 0.0001
+
+  lidar:
+    min_range: 1.0
+    range_cov: 0.02
+    angle_cov: 0.15
+
+  # T_imu_lidar : Pb = R * Pl + t
+  t_exts: [0.022846, -0.005619, 0.08427]
+  q_exts: [0.64510364, -0.27820470, 0.27573960, -0.65605725]
+
+downsample:
+  resolution: 1.0              # pv_lio: down_sample_size
+
+# Mapping params aligned with configs/hesai/pv_lio.yaml (mapping.*)
+max_iter: 4                    # pv_lio: max_iteration
+voxel_map:
+  resolution: 2.0              # pv_lio: voxel_size
+  max_layer: 1                 # pv_lio: max_layer
+  layer_size: [5, 5, 5, 5, 5]  # pv_lio: layer_point_size
+  max_point_size: 300          # pv_lio: max_points_size
+  plane_threshold: 0.01        # pv_lio: plannar_threshold
+  map_sliding_en: true
+  sliding_thresh: 8.0
+  half_map_size: 100
