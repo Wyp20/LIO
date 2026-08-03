@@ -8,7 +8,7 @@ export LIO_WS
 SRC_BAG="${1:-/media/wyp/娱乐/qiao_lidar_data/auto_record_20260716_075831.bag}"
 START_SEC="${START_SEC:-15}"
 END_SEC="${END_SEC:-155}"
-ALGOS="${ALGOS:-faster_lio fast_lio point_lio pv_lio akf_lio voxel_map_plus rvoxelmap super_lio dlio bievr}"
+ALGOS="${ALGOS:-faster_lio fast_lio point_lio pv_lio akf_lio voxel_map_plus rvoxelmap super_lio dlio bievr ff_lins se3_lio}"
 
 echo "[smoke_all] src=$SRC_BAG window=${START_SEC}s..${END_SEC}s"
 mkdir -p "${LIO_WS}/results/smoke_all"

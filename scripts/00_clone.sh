@@ -97,5 +97,41 @@ else
 fi
 [[ -d BIEVR-LIO ]] && strip_nested_git BIEVR-LIO
 
+# FF-LINS: prefer git archive (plain sources). Nested .git working trees may be
+# encrypted on some machines — fall back to `git archive` extraction.
+if [[ ! -d FF-LINS/package.xml && ! -f FF-LINS/package.xml ]]; then
+  tmp="$ROOT/third_party/FF-LINS-tmp"
+  rm -rf "$tmp"
+  git clone --depth 1 https://github.com/i2Nav-WHU/FF-LINS.git "$tmp"
+  mkdir -p "$SRC/FF-LINS"
+  (cd "$tmp" && git archive HEAD) | tar -x -C "$SRC/FF-LINS"
+  rm -rf "$tmp"
+  echo "[ok] FF-LINS (git archive extract)"
+else
+  echo "[skip] FF-LINS already present"
+fi
+strip_nested_git FF-LINS || true
+
+# SE3-LIO: keep upstream monorepo layout; catkin package is ros/
+if [[ ! -d se3-lio/ros/package.xml ]]; then
+  tmpz="$ROOT/third_party/se3-lio.zip"
+  if curl -fL --connect-timeout 30 --max-time 600 \
+      -o "$tmpz" \
+      "https://codeload.github.com/url-kaist/se3-lio/zip/refs/heads/main"; then
+    rm -rf "$SRC/se3-lio"
+    unzip -q "$tmpz" -d "$SRC"
+    mv "$SRC"/se3-lio-* "$SRC/se3-lio"
+    rm -f "$tmpz"
+    touch "$SRC/se3-lio/ros/ros1/CATKIN_IGNORE" "$SRC/se3-lio/ros/ros2/CATKIN_IGNORE"
+    echo "[ok] SE3-LIO (zip extract; catkin pkg = se3-lio/ros)"
+  else
+    echo "[warn] SE3-LIO download failed" >&2
+    rm -f "$tmpz"
+  fi
+else
+  echo "[skip] se3-lio already present"
+  touch "$SRC/se3-lio/ros/ros1/CATKIN_IGNORE" "$SRC/se3-lio/ros/ros2/CATKIN_IGNORE" 2>/dev/null || true
+fi
+
 echo "=== Clone done (nested .git stripped; outer LIO repo only) ==="
 ls -la "$SRC"

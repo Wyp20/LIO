@@ -34,6 +34,8 @@ DEFAULT_TOPICS = {
     "super_lio": "/lio/cloud_world",
     "dlio": "/robot/dlio/odom_node/pointcloud/deskewed",
     "bievr": "/bievr_lio/points/registered",
+    "ff_lins": "/cloud_registered",
+    "se3_lio": "/local/cloud_registered",
 }
 
 

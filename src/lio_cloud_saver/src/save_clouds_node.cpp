@@ -30,6 +30,8 @@ const std::unordered_map<std::string, std::string> kDefaultTopics = {
     {"super_lio", "/lio/cloud_world"},
     {"dlio", "/robot/dlio/odom_node/pointcloud/deskewed"},
     {"bievr", "/bievr_lio/points/registered"},
+    {"ff_lins", "/cloud_registered"},
+    {"se3_lio", "/local/cloud_registered"},
 };
 
 void WriteMeta(const std::string& path, const std::string& algo, const std::string& topic,

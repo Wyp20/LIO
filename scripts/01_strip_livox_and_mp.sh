@@ -98,4 +98,15 @@ do
   fi
 done
 
+# FF-LINS: strip livox dependency for Hesai PointCloud2 builds
+if [[ -f "$SRC/FF-LINS/package.xml" ]]; then
+  strip_pkg_xml "$SRC/FF-LINS/package.xml"
+fi
+if [[ -f "$SRC/FF-LINS/CMakeLists.txt" ]]; then
+  sed -i '/livox_ros_driver/d' "$SRC/FF-LINS/CMakeLists.txt"
+  if ! grep -q 'DISABLE_LIVOX' "$SRC/FF-LINS/CMakeLists.txt"; then
+    sed -i '/^project(/a add_definitions(-DDISABLE_LIVOX)' "$SRC/FF-LINS/CMakeLists.txt"
+  fi
+fi
+
 echo "CMake/package.xml livox strip + MP=1 done"

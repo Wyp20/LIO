@@ -1,0 +1,28 @@
+<launch>
+  <!-- Offline eval: bag_path + is_read_bag:=true. Online: leave bag_path empty. -->
+  <arg name="bag_path" default=""/>
+  <arg name="is_read_bag" default="false"/>
+  <arg name="rviz" default="true"/>
+  <arg name="config" default="$(env LIO_WS)/configs/hesai/ff_lins.yaml"/>
+  <arg name="imu_topic" default="/fvs/imu_raw"/>
+  <arg name="lidar_topic" default="/lidar_points"/>
+
+  <param name="bag_path" value="$(arg bag_path)"/>
+
+  <!-- required so offline bag exit tears down static_tf and ends roslaunch -->
+  <node name="ff_lins_node" pkg="ff_lins" type="ff_lins_ros" output="screen" required="true">
+    <param name="imu_topic" value="$(arg imu_topic)"/>
+    <param name="lidar_topic" value="$(arg lidar_topic)"/>
+    <param name="configfile" value="$(arg config)"/>
+    <param name="is_read_bag" value="$(arg is_read_bag)"/>
+    <param name="bagfile" value="$(arg bag_path)"/>
+  </node>
+
+  <node pkg="tf2_ros" type="static_transform_publisher" name="world_to_map_broadcaster"
+        args="0 0 0 -1 0 0 0 map world"/>
+
+  <group if="$(arg rviz)">
+    <node pkg="rviz" type="rviz" name="rviz" output="log"
+          args="-d $(find ff_lins)/config/visualization.rviz"/>
+  </group>
+</launch>

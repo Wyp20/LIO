@@ -23,11 +23,15 @@ CLOUD_DIR=""
 
 usage() {
   cat <<EOF
-Usage: $0 --algo <name> --bag <path> [--start-sec N] [--max-sec N] [--out DIR] [--cpus 0]
+Usage: $0 --algo <name> --bag <path> [--start-sec N] [--max-sec N] [--out DIR] [--cpus 0|none]
 
 Algos:
   fast_lio faster_lio point_lio pv_lio akf_lio voxel_map_plus
-  rvoxelmap super_lio dlio bievr rko_lio
+  rvoxelmap super_lio dlio bievr rko_lio ff_lins se3_lio
+
+--cpus:
+  0,1,2,...  pin with taskset -c N (default 0)
+  none|all|-  no CPU affinity; still OMP/TBB_NUM_THREADS=1
 
 Env:
   SAVE_CLOUDS=1 CLOUD_LEAF=0 CLOUD_EVERY_N=1
@@ -93,10 +97,18 @@ SUMMARY_JSON="${OUT_DIR}/summary.json"
 
 echo "[run_one] algo=$ALGO bag=$BAG start=$START_SEC max_sec=$MAX_SEC out=$OUT_DIR clouds=$CLOUD_DIR cpus=$CPUS threads=1 leaf=$CLOUD_LEAF every_n=$CLOUD_EVERY_N"
 
+# Pin to --cpus when numeric; skip affinity for none|all|-
+run_pinned() {
+  case "$CPUS" in
+    none|all|-|"") "$@" ;;
+    *) taskset -c "$CPUS" "$@" ;;
+  esac
+}
+
 ensure_roscore() {
   if ! rostopic list >/dev/null 2>&1; then
     echo "[run_one] starting roscore"
-    taskset -c "$CPUS" roscore >/dev/null 2>&1 &
+    run_pinned roscore >/dev/null 2>&1 &
     echo $! > "${OUT_DIR}/roscore.pid"
     for _ in $(seq 1 50); do
       rostopic list >/dev/null 2>&1 && break
@@ -109,7 +121,7 @@ ensure_roscore() {
 clear_stale_nodes() {
   ensure_roscore
   local names
-  names="$(rosnode list 2>/dev/null | grep -E 'laserMapping|laser_mapping|dlio|super_lio|bievr' || true)"
+  names="$(rosnode list 2>/dev/null | grep -E 'laserMapping|laser_mapping|dlio|super_lio|bievr|ff_lins|lio_node' || true)"
   if [[ -n "$names" ]]; then
     echo "[run_one] clearing stale nodes:"
     echo "$names"
@@ -244,7 +256,7 @@ case "$ALGO" in
     TLOG="${OUT_DIR}/time.log"
     start_cloud_saver
     set +e
-    taskset -c "$CPUS" "$BIN" \
+    run_pinned "$BIN" \
       --config_file="$CFG" \
       --bag_file="$BAG" \
       --traj_log_file="$TRAJ" \
@@ -267,7 +279,7 @@ case "$ALGO" in
     export LD_LIBRARY_PATH="${HOME}/.local/lib:${HOME}/.cache/ceres-build/build/lib:${LD_LIBRARY_PATH:-}"
     start_cloud_saver
     set +e
-    taskset -c "$CPUS" roslaunch "${LIO_WS}/launch/hesai/bievr.launch" \
+    run_pinned roslaunch "${LIO_WS}/launch/hesai/bievr.launch" \
       rosbag:="$BAG" \
       rviz:=false \
       sensor_config:="${LIO_WS}/configs/hesai/bievr_sensor.yaml" \
@@ -297,13 +309,42 @@ Path("$RES_JSON").write_text(json.dumps({"skipped": True, "reason": "rko conda p
 PY
     ;;
 
-  fast_lio|point_lio|pv_lio|akf_lio|voxel_map_plus|rvoxelmap|super_lio|dlio)
+  ff_lins)
+    ensure_roscore
+    set_bag_window_params
+    start_cloud_saver
+    set +e
+    run_pinned roslaunch "${LIO_WS}/launch/hesai/ff_lins.launch" \
+      bag_path:="$BAG" \
+      is_read_bag:=true \
+      rviz:=false \
+      config:="${LIO_WS}/configs/hesai/ff_lins.yaml" \
+      >>"$LOG" 2>&1 &
+    LAUNCH_PID=$!
+    start_monitor "$LAUNCH_PID"
+    wait "$LAUNCH_PID"
+    RC=$?
+    set -e
+    stop_monitor
+    stop_cloud_saver
+    if grep -qE 'Segmentation fault|Aborted \(core dumped\)|Failed to open bag|exit code -11|process has died' "$LOG"; then
+      RC=1
+    elif grep -qE 'Offline bag opened|Finish to read ROS bag|OFFLINE|offline bag' "$LOG"; then
+      if ! grep -qE 'process has died|exit code -' "$LOG"; then
+        [[ "$RC" -ne 0 ]] && RC=0
+      else
+        RC=1
+      fi
+    fi
+    ;;
+
+  fast_lio|point_lio|pv_lio|akf_lio|voxel_map_plus|rvoxelmap|super_lio|dlio|se3_lio)
     ensure_roscore
     set_bag_window_params
     LAUNCH_FILE="${LIO_WS}/launch/hesai/${ALGO}.launch"
     start_cloud_saver
     set +e
-    taskset -c "$CPUS" roslaunch "$LAUNCH_FILE" bag_path:="$BAG" rviz:=false >>"$LOG" 2>&1 &
+    run_pinned roslaunch "$LAUNCH_FILE" bag_path:="$BAG" rviz:=false >>"$LOG" 2>&1 &
     LAUNCH_PID=$!
     start_monitor "$LAUNCH_PID"
     wait "$LAUNCH_PID"

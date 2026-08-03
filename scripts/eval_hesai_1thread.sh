@@ -10,7 +10,7 @@ BAG="${1:-/media/wyp/娱乐/qiao_lidar_data/auto_record_20260716_075831.bag}"
 # Fixed eval window (do not inherit polluted env START_SEC/MAX_SEC)
 START_SEC=15
 MAX_SEC=140
-ALGOS="${ALGOS:-faster_lio fast_lio point_lio pv_lio akf_lio voxel_map_plus rvoxelmap super_lio dlio bievr}"
+ALGOS="${ALGOS:-faster_lio fast_lio point_lio pv_lio akf_lio voxel_map_plus rvoxelmap super_lio dlio bievr ff_lins se3_lio}"
 CPUS="${CPUS:-0}"
 SAVE_CLOUDS=1
 CLOUD_LEAF=0
