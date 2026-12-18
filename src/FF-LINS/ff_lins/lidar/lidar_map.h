@@ -78,9 +78,46 @@ public:
         return keyframes_.size() > window_size_ / 2;
     }
 
+    bool useLidarBa() const {
+        return use_lidar_ba_;
+    }
+
+    bool usePairwiseLidarFactor() const {
+        return use_pairwise_lidar_factor_;
+    }
+
+    int baResidualMode() const {
+        return ba_residual_mode_;
+    }
+
+    bool baMarginalize() const {
+        return ba_marginalize_;
+    }
+
+    bool baComplementPairwise() const {
+        return ba_complement_pairwise_;
+    }
+
+    // Minimum keyframes (incl. latest) for a valid BA association.
+    // Paper §IV.C: "at least five points" after cull. Keep 5 for tip (min=4 undid yaw).
+    static constexpr int kMinSamePlanePoints = 5;
+
 private:
+    struct F2fRefStats {
+        int planes{0};
+        int covered{0};     // 5-NN returned
+        int in_radius{0};   // farthest of 5 within search radius
+        double sum_nn{0.0}; // sum of sqrt(nn^2) over in_radius hits
+        size_t map_pts{0};
+    };
+
     int findFeaturesInMap(ikd_Tree::KD_TREE<PointType>::Ptr ikdtree, LidarFrame::Ptr ref_frame,
-                          LidarFrame::Ptr cur_frame);
+                          LidarFrame::Ptr cur_frame, F2fRefStats *stats = nullptr);
+    // Paper F2F uses INS prior pose; during high-|ω| that prior can push old-map
+    // projections outside the 2.2 m search. Refine cur pose on the nearest KF's
+    // F2F planes (fixed ref), then re-project before multi-KF association.
+    bool refineCurrentPoseAgainstRef(LidarFrame::Ptr ref_frame, LidarFrame::Ptr cur_frame);
+    void buildSamePlaneAssociations();
 
 private:
     // 平面拟合的点数
@@ -88,8 +125,11 @@ private:
     // 最近邻点搜索的最大平方距离
     const double MAXIMUM_SEARCH_SQUARE_DISTANCE = 5.0; // 5 m^2
 
-    // 关键帧选择最小旋转角度
-    const double MINIMUM_KEYFRAME_ROTATION = 10 * D2R; // 10 deg
+    // 关键帧选择最小旋转角度 (default 10° matches FF-LINS; overridable via yaml)
+    double minimum_keyframe_rotation_{10 * D2R};
+    // Optional: denser KF rotation only while |ω| is high (BA multi-KF FOV at turns).
+    double ba_kf_rot_omega_thresh_{0.0};     // rad/s; 0 = disabled
+    double ba_kf_rot_high_omega_deg_{5.0};   // deg when |ω| ≥ thresh
     // 关键帧选择最长时间间隔
     const double MAXIMUM_KEYFRAME_INTERVAL = 0.5 * 0.95; // 0.5 s
 
@@ -112,6 +152,27 @@ private:
     double lidar_frame_dt_;
     double minimum_keyframe_translation_;
     int point_filter_num_;
+    bool use_lidar_ba_{false};
+    bool use_pairwise_lidar_factor_{true};
+    // Seed cur pose from nearest-KF F2F before multi-KF BA association.
+    bool ba_assoc_pose_refine_{true};
+    // Floor for σ_Γ (m²). Soft only — do not clamp BA info to pairwise 0.1 m.
+    double ba_min_adaptive_std_{1e-6};
+    // Paper ablation (Table VI): 2nd nearest neighbor works best (0-based index 1).
+    // Set to -1 to use all five neighbors per keyframe (stronger plane, heavier factor).
+    int ba_neighbor_index_{1};
+    // 0 = Γ, 1 = √Γ, 2 = stacked ε (M3). Default Γ.
+    int ba_residual_mode_{0};
+    // If false, BA factors are window-only (not marginalized) — H4 probe.
+    bool ba_marginalize_{true};
+    // Ablation only (not paper): keep pairwise for points without a BA association.
+    // Paper mainline replaces pairwise once BA exists (this flag false).
+    bool ba_complement_pairwise_{false};
+    // Inflate σ_Γ for near-horizontal planes (|n_z|≥thresh) when |ω| is high so
+    // floors do not dominate the sharp-turn window after χ². 1.0 = off (default).
+    double ba_floor_std_scale_{1.0};
+    double ba_floor_nz_thresh_{0.85};
+    double ba_floor_omega_thresh_{0.7}; // rad/s; only apply scale when |ω|≥this
 
     size_t window_size_;
 

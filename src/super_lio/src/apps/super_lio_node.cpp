@@ -63,5 +63,7 @@ int main(int argc, char** argv){
 
   lio->saveMap();
   lio->printTimeRecord();
+  // Close ROS before static publishers are destroyed at process exit.
+  ros::shutdown();
   return 0;
 }

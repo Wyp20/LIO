@@ -33,6 +33,7 @@
 
 #include <deque>
 #include <memory>
+#include <unordered_map>
 
 using std::deque;
 using std::string;
@@ -41,6 +42,8 @@ using std::vector;
 typedef IntegrationStateData StateData;
 typedef std::shared_ptr<PreintegrationBase> PreBasePtr;
 typedef ceres::ResidualBlockId ResidualId;
+
+using BaSources = std::unordered_map<ResidualId, lidar::SamePlaneAssociation::Ptr>;
 
 typedef vector<ResidualId> Residuals;
 typedef vector<std::pair<ResidualId, bool>> ResidualOutliers;
@@ -77,8 +80,12 @@ private:
                                      deque<StateData> &statedatalist);
     void addImuFactors(ceres::Problem &problem, deque<StateData> &statedatalist, deque<PreBasePtr> &preintegrationlist);
 
+    std::unique_ptr<ceres::CostFunction> buildBaFactor(
+        const lidar::SamePlaneAssociation::Ptr &association, const deque<double> &timelist,
+        deque<StateData> &states, vector<double *> &parameters, size_t num_marg, vector<int> &drop_set);
+
     LidarResiduals addLidarFactors(ceres::Problem &problem, bool isusekernel, const deque<double> &timelist,
-                                   deque<StateData> &statedatalist);
+                                   deque<StateData> &statedatalist, BaSources &ba_sources);
 
     static ResidualOutliers lidarOutlierCullingByChi2(ceres::Problem &problem, LidarResiduals &residual_ids);
 
@@ -112,6 +119,10 @@ private:
 
     // 估计参数
     double extrinsic_b_l_[8]{0};
+    // Freeze extrinsic/td after this many seconds from first optimize (0=never).
+    // Lets χ²+online ext fix the t≈48–50s yaw step, then stops late Z walk.
+    double ba_extrinsic_freeze_time_{0.0};
+    double ba_extrinsic_t0_{-1.0};
 
     // 先验
     bool is_use_prior_{false};

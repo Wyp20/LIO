@@ -146,7 +146,6 @@ private:
     std::mutex imu_buffer_mutex_;
     std::mutex lidar_point_buffer_mutex_;
     std::mutex lidar_frame_buffer_mutex_;
-    std::mutex write_state_mutex_;
     std::mutex visual_tracking_mutex_;
 
     // 传感器数据

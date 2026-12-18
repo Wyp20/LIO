@@ -102,11 +102,21 @@ public:
         return point_std_;
     }
 
+    // Plane thickness Γ of the five nearest neighbors (BA-LINS eq. 6).
+    void setPlaneThickness(double gamma) {
+        plane_thickness_ = gamma;
+    }
+
+    double planeThickness() const {
+        return plane_thickness_;
+    }
+
 private:
     PointVector nearest_points_;
     Vector3d unit_normal_vector_;
     double norm_inverse_;
     double point_std_;
+    double plane_thickness_{0.0};
 
     bool is_outlier_{false};
     int outlier_counts_{0};

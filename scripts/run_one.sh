@@ -27,7 +27,7 @@ Usage: $0 --algo <name> --bag <path> [--start-sec N] [--max-sec N] [--out DIR] [
 
 Algos:
   fast_lio faster_lio point_lio pv_lio akf_lio voxel_map_plus
-  rvoxelmap super_lio dlio bievr rko_lio ff_lins se3_lio
+  rvoxelmap super_lio dlio bievr rko_lio ff_lins ba_lins se3_lio
 
 --cpus:
   0,1,2,...  pin with taskset -c N (default 0)
@@ -309,7 +309,7 @@ Path("$RES_JSON").write_text(json.dumps({"skipped": True, "reason": "rko conda p
 PY
     ;;
 
-  ff_lins)
+  ff_lins|ba_lins)
     ensure_roscore
     set_bag_window_params
     start_cloud_saver
@@ -318,7 +318,7 @@ PY
       bag_path:="$BAG" \
       is_read_bag:=true \
       rviz:=false \
-      config:="${LIO_WS}/configs/hesai/ff_lins.yaml" \
+      config:="${LIO_WS}/configs/hesai/${ALGO}.yaml" \
       >>"$LOG" 2>&1 &
     LAUNCH_PID=$!
     start_monitor "$LAUNCH_PID"

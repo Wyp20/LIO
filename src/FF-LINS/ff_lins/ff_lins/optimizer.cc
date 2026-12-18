@@ -28,8 +28,13 @@
 
 #include "lidar/pointcloud.h"
 
+#include <algorithm>
 #include <iostream>
+#include <unordered_map>
+#include <unordered_set>
+#include <cmath>
 
+#include "factors/lidar_ba_factor.h"
 #include "factors/lidar_factor.h"
 #include "factors/marginalization_factor.h"
 #include "factors/marginalization_info.h"
@@ -61,6 +66,9 @@ Optimizer::Optimizer(const string &configfile, std::shared_ptr<IntegrationParame
     optimize_estimate_lidar_extrinsic_ = config["optimizer"]["optimize_estimate_lidar_extrinsic"].as<bool>();
     optimize_estimate_lidar_td_        = config["optimizer"]["optimize_estimate_lidar_td"].as<bool>();
     optimize_lidar_extrinsic_accurate_ = config["optimizer"]["optimize_lidar_extrinsic_accurate"].as<bool>();
+    if (config["optimizer"]["ba_extrinsic_freeze_time"]) {
+        ba_extrinsic_freeze_time_ = config["optimizer"]["ba_extrinsic_freeze_time"].as<double>();
+    }
 
     gb_prior_std_ = config["imu"]["gb_prior_std"].as<double>() * D2R / 3600.0;
     ab_prior_std_ = config["imu"]["ab_prior_std"].as<double>() * 1.0e-5;
@@ -102,7 +110,8 @@ bool Optimizer::optimization(const deque<double> &timelist, deque<StateData> &st
     options.trust_region_strategy_type = ceres::LEVENBERG_MARQUARDT;
     options.linear_solver_type         = ceres::SPARSE_NORMAL_CHOLESKY;
     options.max_num_iterations         = first_num_iterations;
-    options.num_threads                = 8;
+    // Keep BA reductions reproducible across runs. Point association still uses TBB.
+    options.num_threads = 1;
 
     // 状态参数
     addStateParameters(problem, statedatalist);
@@ -120,7 +129,8 @@ bool Optimizer::optimization(const deque<double> &timelist, deque<StateData> &st
 
     // 激光点到面残差
     LidarResiduals lidar_residuals;
-    lidar_residuals = addLidarFactors(problem, true, timelist, statedatalist);
+    BaSources ba_sources;
+    lidar_residuals = addLidarFactors(problem, true, timelist, statedatalist, ba_sources);
 
     string msg = absl::StrFormat("Add %llu preintegration", preintegrationlist.size());
     if (!lidar_residuals.empty()) {
@@ -140,22 +150,89 @@ bool Optimizer::optimization(const deque<double> &timelist, deque<StateData> &st
         timecosts_[0]  = timecost.costInMillisecond();
     }
 
-    // 粗差检测和剔除
+    // H1 probe after 1st LM: Γ-mode J∝ε near optimum (‖J‖ vs |ε|, |Γ/σ|).
+    if (lidar_map_->useLidarBa() && !lidar_map_->keyframes().empty()) {
+        const double stamp = lidar_map_->keyframes().back()->stamp();
+        const double omega = lidar_map_->keyframes().back()->angularVelocity().norm();
+        std::vector<double> abs_r, mean_eps, jfro;
+        int n_ok = 0, n_small_eps = 0, n_small_r = 0, n_small_j = 0;
+        for (const auto &item : lidar_residuals) {
+            if (item.second != nullptr) {
+                continue;
+            }
+            const ceres::CostFunction *cf = problem.GetCostFunctionForResidualBlock(item.first);
+            const auto *ba               = dynamic_cast<const LidarBaFactor *>(cf);
+            if (!ba) {
+                continue;
+            }
+            std::vector<double *> blocks;
+            problem.GetParameterBlocksForResidualBlock(item.first, &blocks);
+            BaH1Sample sample;
+            if (!ba->diagnoseH1(blocks.data(), sample)) {
+                continue;
+            }
+            ++n_ok;
+            abs_r.push_back(sample.residual_norm);
+            mean_eps.push_back(sample.mean_abs_eps);
+            jfro.push_back(sample.jac_fro);
+            if (sample.mean_abs_eps < 1e-3) {
+                ++n_small_eps;
+            }
+            if (sample.residual_norm < 0.1) {
+                ++n_small_r;
+            }
+            if (sample.jac_fro < 1e-3) {
+                ++n_small_j;
+            }
+        }
+        auto percentile = [](std::vector<double> v, double q) -> double {
+            if (v.empty()) {
+                return 0.0;
+            }
+            std::sort(v.begin(), v.end());
+            const double idx = q * static_cast<double>(v.size() - 1);
+            const size_t lo  = static_cast<size_t>(idx);
+            const size_t hi  = std::min(lo + 1, v.size() - 1);
+            const double f   = idx - static_cast<double>(lo);
+            return v[lo] * (1.0 - f) + v[hi] * f;
+        };
+        const double inv_n = (n_ok > 0) ? (1.0 / static_cast<double>(n_ok)) : 0.0;
+        LOGI << "H1 BA t=" << Logging::doubleData(stamp) << " omega=" << omega << " n=" << n_ok
+             << " med_|r|=" << percentile(abs_r, 0.5) << " p90_|r|=" << percentile(abs_r, 0.9)
+             << " med_|eps|=" << percentile(mean_eps, 0.5) << " p90_|eps|=" << percentile(mean_eps, 0.9)
+             << " med_||J||=" << percentile(jfro, 0.5) << " p90_||J||=" << percentile(jfro, 0.9)
+             << " frac_|eps|<1e-3=" << (n_small_eps * inv_n) << " frac_|r|<0.1=" << (n_small_r * inv_n)
+             << " frac_||J||<1e-3=" << (n_small_j * inv_n);
+    }
+
+    // Reject inconsistent measurements before the second solve.
+    int num_outliers = 0;
+    int ba_total     = 0;
+    int ba_removed   = 0;
     {
-        // Detect outlier lidar factors
         ResidualOutliers lidar_outliers;
         lidar_outliers = lidarOutlierCullingByChi2(problem, lidar_residuals);
 
-        int num_outliers = 0;
-        // Remove factors only
-        for (const auto &outlier : lidar_outliers) {
-            if (outlier.second) {
-                problem.RemoveResidualBlock(outlier.first);
-                num_outliers++;
+        for (size_t k = 0; k < lidar_residuals.size(); ++k) {
+            if (lidar_residuals[k].second == nullptr) {
+                ++ba_total;
+            }
+            if (!lidar_outliers[k].second) {
+                continue;
+            }
+            // Marginalization rebuilds factors from the associations after the second solve.
+            if (auto it = ba_sources.find(lidar_outliers[k].first); it != ba_sources.end()) {
+                it->second->valid = false;
+            }
+            problem.RemoveResidualBlock(lidar_outliers[k].first);
+            ++num_outliers;
+            if (lidar_residuals[k].second == nullptr) {
+                ++ba_removed;
             }
         }
         outliers_[2] = num_outliers;
-        LOGI << "Remove " << num_outliers << " lidar outliers factors";
+        LOGI << "Remove " << num_outliers << " lidar outliers factors (BA removed " << ba_removed << "/"
+             << ba_total << ")";
     }
 
     // 第二次优化
@@ -328,37 +405,75 @@ bool Optimizer::marginalization(deque<double> &timelist, deque<StateData> &state
     int cur_index  = getStateDataIndex(timelist, cur_frame->stamp());
 
     auto loss_function = std::make_shared<ceres::HuberLoss>(1.0);
-    for (size_t i = 0; i < lidar_map_->keyframes().size() - 1; i++) {
-        auto ref_frame = lidar_map_->keyframes()[i];
-        if (MISC::isTheSameTimeNode(ref_frame->stamp(), last_time, MISC::MINIMUM_TIME_INTERVAL) ||
-            (ref_frame->stamp() > last_time)) {
-            break;
+
+    // BA-LINS factors that involve the marginalized keyframe(s).
+    // Only factors involving a dropped state contribute to the prior.
+    if (lidar_map_->useLidarBa() && lidar_map_->baMarginalize()) {
+        for (const auto &assoc : cur_frame->samePlaneAssociations()) {
+            vector<double *> parameter_blocks;
+            vector<int> drop_set;
+            std::shared_ptr<ceres::CostFunction> factor =
+                buildBaFactor(assoc, timelist, statedatalist, parameter_blocks, num_marg, drop_set);
+            if (!factor) {
+                continue;
+            }
+            auto residual =
+                std::make_shared<ResidualBlockInfo>(factor, loss_function, parameter_blocks, drop_set);
+            marginalization_info->addResidualBlockInfo(residual);
         }
+    }
 
-        // 位姿状态索引
-        int ref_index = getStateDataIndex(timelist, ref_frame->stamp());
+    // Match addLidarFactors paper-replace / complement-ablation policy.
+    const bool marg_force_pw =
+        lidar_map_->usePairwiseLidarFactor() || !lidar_map_->useLidarBa() ||
+        cur_frame->samePlaneAssociations().empty();
+    const bool marg_complement =
+        lidar_map_->useLidarBa() && lidar_map_->baComplementPairwise() &&
+        !cur_frame->samePlaneAssociations().empty();
+    const bool marg_pairwise = marg_force_pw || marg_complement;
+    std::unordered_set<size_t> marg_ba_covered;
+    if (marg_complement) {
+        for (const auto &assoc : cur_frame->samePlaneAssociations()) {
+            // A rejected BA point had no pairwise factor in the solve either.
+            if (assoc) {
+                marg_ba_covered.insert(assoc->source_point_index);
+            }
+        }
+    }
+    if (marg_pairwise) {
+        for (size_t i = 0; i < lidar_map_->keyframes().size() - 1; i++) {
+            auto ref_frame = lidar_map_->keyframes()[i];
+            if (MISC::isTheSameTimeNode(ref_frame->stamp(), last_time, MISC::MINIMUM_TIME_INTERVAL) ||
+                (ref_frame->stamp() > last_time)) {
+                break;
+            }
 
-        if ((ref_index >= 0) && (cur_index >= 0)) {
-            const auto &features     = ref_frame->features();
-            const auto &points_lidar = cur_frame->pointCloudLidar()->points;
-            for (size_t k = 0; k < features.size(); k++) {
-                const auto &feature = features[k];
-                // 无效特征
-                if (!feature || (feature->featureType() != lidar::LidarFeature::FEATURE_PLANE) ||
-                    feature->isOutlier()) {
-                    continue;
+            int ref_index = getStateDataIndex(timelist, ref_frame->stamp());
+
+            if ((ref_index >= 0) && (cur_index >= 0)) {
+                const auto &features     = ref_frame->features();
+                const auto &points_lidar = cur_frame->pointCloudLidar()->points;
+                for (size_t k = 0; k < features.size(); k++) {
+                    if (marg_complement && marg_ba_covered.count(k)) {
+                        continue;
+                    }
+                    const auto &feature = features[k];
+                    if (!feature || (feature->featureType() != lidar::LidarFeature::FEATURE_PLANE) ||
+                        feature->isOutlier()) {
+                        continue;
+                    }
+
+                    auto factor = std::make_shared<LidarFactor>(
+                        points_lidar[k], feature->unitNormalVector(), feature->normInverse(), feature->pointStd(),
+                        ref_frame->velocity(), ref_frame->angularVelocity(), ref_frame->timeDelay(),
+                        cur_frame->velocity(), cur_frame->angularVelocity(), cur_frame->timeDelay());
+                    auto residual = std::make_shared<ResidualBlockInfo>(
+                        factor, loss_function,
+                        std::vector<double *>{statedatalist[ref_index].pose, statedatalist[cur_index].pose,
+                                              extrinsic_b_l_, &extrinsic_b_l_[7]},
+                        std::vector<int>{0});
+                    marginalization_info->addResidualBlockInfo(residual);
                 }
-
-                auto factor = std::make_shared<LidarFactor>(
-                    points_lidar[k], feature->unitNormalVector(), feature->normInverse(), feature->pointStd(),
-                    ref_frame->velocity(), ref_frame->angularVelocity(), ref_frame->timeDelay(), cur_frame->velocity(),
-                    cur_frame->angularVelocity(), cur_frame->timeDelay());
-                auto residual = std::make_shared<ResidualBlockInfo>(
-                    factor, loss_function,
-                    std::vector<double *>{statedatalist[ref_index].pose, statedatalist[cur_index].pose, extrinsic_b_l_,
-                                          &extrinsic_b_l_[7]},
-                    std::vector<int>{0});
-                marginalization_info->addResidualBlockInfo(residual);
             }
         }
     }
@@ -423,66 +538,174 @@ void Optimizer::addLidarParameters(ceres::Problem &problem) {
     // 外参参数化
     ceres::Manifold *manifold = new PoseManifold();
     problem.AddParameterBlock(extrinsic_b_l_, 7, manifold);
-    if (!optimize_estimate_lidar_extrinsic_ || !lidar_map_->isWindowFull()) {
+    if (ba_extrinsic_t0_ < 0.0 && !lidar_map_->keyframes().empty()) {
+        ba_extrinsic_t0_ = lidar_map_->keyframes().front()->stamp();
+    }
+    const double now =
+        lidar_map_->keyframes().empty() ? 0.0 : lidar_map_->keyframes().back()->stamp();
+    const bool freeze_after_turn =
+        (ba_extrinsic_freeze_time_ > 0.0) && (ba_extrinsic_t0_ >= 0.0) &&
+        ((now - ba_extrinsic_t0_) >= ba_extrinsic_freeze_time_);
+    if (!optimize_estimate_lidar_extrinsic_ || !lidar_map_->isWindowFull() || freeze_after_turn) {
         problem.SetParameterBlockConstant(extrinsic_b_l_);
     }
 
     // 时间偏移
     problem.AddParameterBlock(&extrinsic_b_l_[7], 1);
-    if (!optimize_estimate_lidar_td_ || !lidar_map_->isWindowFull()) {
+    if (!optimize_estimate_lidar_td_ || !lidar_map_->isWindowFull() || freeze_after_turn) {
         problem.SetParameterBlockConstant(&extrinsic_b_l_[7]);
     } else {
         if (lidar_map_->keyframes().back()->velocity().norm() < MINIMUM_SPEED_ESTIMATE_LIDAR_TD) {
             problem.SetParameterBlockConstant(&extrinsic_b_l_[7]);
         }
     }
+    if (freeze_after_turn && optimize_estimate_lidar_extrinsic_) {
+        static bool logged = false;
+        if (!logged) {
+            LOGI << "BA extrinsic/td frozen after " << ba_extrinsic_freeze_time_ << " s";
+            logged = true;
+        }
+    }
+}
+
+// Both solves and marginalization must use the same point-to-pose ordering.
+std::unique_ptr<ceres::CostFunction> Optimizer::buildBaFactor(
+    const lidar::SamePlaneAssociation::Ptr &association, const deque<double> &timelist,
+    deque<StateData> &states, vector<double *> &parameters, size_t num_marg, vector<int> &drop_set) {
+    if (!association || !association->valid) {
+        return nullptr;
+    }
+
+    const auto &frames = lidar_map_->keyframes();
+    vector<Vector3d> points, velocities, angular_velocities;
+    vector<double> time_delays;
+    vector<int> pose_indices;
+    std::unordered_map<size_t, int> pose_slots;
+    for (const auto &obs : association->points) {
+        if (obs.keyframe_index >= frames.size()) {
+            return nullptr;
+        }
+        // Multiple neighbors from one frame share a single Ceres pose block.
+        auto [slot, inserted] = pose_slots.try_emplace(obs.keyframe_index, static_cast<int>(parameters.size()));
+        if (inserted) {
+            const int index = getStateDataIndex(timelist, frames[obs.keyframe_index]->stamp());
+            if (index < 0) {
+                return nullptr;
+            }
+            parameters.push_back(states[index].pose);
+            // The first retained state is at index num_marg.
+            if (static_cast<size_t>(index) < num_marg) {
+                drop_set.push_back(slot->second);
+            }
+        }
+        pose_indices.push_back(slot->second);
+        points.push_back(obs.point_lidar);
+        velocities.push_back(obs.velocity);
+        angular_velocities.push_back(obs.omega);
+        time_delays.push_back(obs.time_delay);
+    }
+
+    const size_t pose_count = parameters.size();
+    if (pose_count < lidar::LidarMap::kMinSamePlanePoints || (num_marg > 0 && drop_set.empty())) {
+        return nullptr;
+    }
+
+    parameters.push_back(extrinsic_b_l_);
+    parameters.push_back(&extrinsic_b_l_[7]);
+    BaResidualMode mode = BaResidualMode::Gamma;
+    if (lidar_map_->baResidualMode() == 1) {
+        mode = BaResidualMode::SqrtGamma;
+    } else if (lidar_map_->baResidualMode() == 2) {
+        mode = BaResidualMode::StackedEps;
+    }
+    return std::make_unique<LidarBaFactor>(points, pose_indices, velocities, angular_velocities,
+                                           time_delays, pose_count, association->adaptive_std, mode);
 }
 
 LidarResiduals Optimizer::addLidarFactors(ceres::Problem &problem, bool isusekernel, const deque<double> &timelist,
-                                          deque<StateData> &statedatalist) {
+                                          deque<StateData> &statedatalist, BaSources &ba_sources) {
     LidarResiduals residual_block;
-    residual_block.clear();
 
     ceres::LossFunction *loss_function = nullptr;
     if (isusekernel) {
         loss_function = new ceres::HuberLoss(1.0);
     }
 
-    // 关键帧选择步进
     auto cur_frame = lidar_map_->keyframes().back();
-    for (size_t i = 0; i < lidar_map_->keyframes().size() - 1; i++) {
-        auto ref_frame = lidar_map_->keyframes()[i];
 
-        // Lidar系的点云
-        const auto &points_lidar = cur_frame->pointCloudLidar()->points;
-
-        // 位姿状态索引
-        int ref_index = getStateDataIndex(timelist, ref_frame->stamp());
-        int cur_index = getStateDataIndex(timelist, cur_frame->stamp());
-        if ((ref_index < 0) || (cur_index < 0)) {
-            LOGE << "Wrong matched lidar frame at " << Logging::doubleData(cur_frame->stamp());
-            continue;
+    if (lidar_map_->useLidarBa()) {
+        for (const auto &assoc : cur_frame->samePlaneAssociations()) {
+            vector<double *> parameter_blocks;
+            vector<int> drop_set;
+            auto factor = buildBaFactor(assoc, timelist, statedatalist, parameter_blocks, 0, drop_set);
+            if (!factor) {
+                continue;
+            }
+            auto residual_block_id = problem.AddResidualBlock(factor.release(), loss_function, parameter_blocks);
+            ba_sources.emplace(residual_block_id, assoc);
+            residual_block.emplace_back(residual_block_id, nullptr);
         }
+    }
 
-        // 所有特征
-        const auto &features = ref_frame->features();
-        for (size_t k = 0; k < features.size(); k++) {
-            const auto &feature = features[k];
-            // 无效特征
-            if (!feature || (feature->featureType() != lidar::LidarFeature::FEATURE_PLANE) || feature->isOutlier()) {
+    const size_t num_ba_residuals = residual_block.size();
+
+    // Paper mainline: BA replaces pairwise once BA factors exist.
+    // Ablation ba_complement_pairwise: also add pairwise for uncovered points only.
+    const bool force_all_pairwise =
+        lidar_map_->usePairwiseLidarFactor() || !lidar_map_->useLidarBa() ||
+        (lidar_map_->useLidarBa() && residual_block.empty());
+    const bool complement =
+        lidar_map_->useLidarBa() && lidar_map_->baComplementPairwise() && !residual_block.empty();
+    const bool need_pairwise = force_all_pairwise || complement;
+
+    std::unordered_set<size_t> ba_covered;
+    if (complement) {
+        for (const auto &assoc : cur_frame->samePlaneAssociations()) {
+            if (assoc && assoc->valid) {
+                ba_covered.insert(assoc->source_point_index);
+            }
+        }
+    }
+
+    if (need_pairwise) {
+        for (size_t i = 0; i < lidar_map_->keyframes().size() - 1; i++) {
+            auto ref_frame = lidar_map_->keyframes()[i];
+
+            const auto &points_lidar = cur_frame->pointCloudLidar()->points;
+
+            int ref_index = getStateDataIndex(timelist, ref_frame->stamp());
+            int cur_index = getStateDataIndex(timelist, cur_frame->stamp());
+            if ((ref_index < 0) || (cur_index < 0)) {
+                LOGE << "Wrong matched lidar frame at " << Logging::doubleData(cur_frame->stamp());
                 continue;
             }
 
-            auto factor = new LidarFactor(points_lidar[k], feature->unitNormalVector(), feature->normInverse(),
-                                          feature->pointStd(), ref_frame->velocity(), ref_frame->angularVelocity(),
-                                          ref_frame->timeDelay(), cur_frame->velocity(), cur_frame->angularVelocity(),
-                                          cur_frame->timeDelay());
-            auto residual_block_id =
-                problem.AddResidualBlock(factor, loss_function, statedatalist[ref_index].pose,
-                                         statedatalist[cur_index].pose, extrinsic_b_l_, &extrinsic_b_l_[7]);
-            residual_block.emplace_back(residual_block_id, feature);
+            const auto &features = ref_frame->features();
+            for (size_t k = 0; k < features.size(); k++) {
+                if (complement && ba_covered.count(k)) {
+                    continue; // already has multi-state BA
+                }
+                const auto &feature = features[k];
+                if (!feature || (feature->featureType() != lidar::LidarFeature::FEATURE_PLANE) || feature->isOutlier()) {
+                    continue;
+                }
+
+                auto factor = new LidarFactor(points_lidar[k], feature->unitNormalVector(), feature->normInverse(),
+                                              feature->pointStd(), ref_frame->velocity(), ref_frame->angularVelocity(),
+                                              ref_frame->timeDelay(), cur_frame->velocity(), cur_frame->angularVelocity(),
+                                              cur_frame->timeDelay());
+                auto residual_block_id =
+                    problem.AddResidualBlock(factor, loss_function, statedatalist[ref_index].pose,
+                                             statedatalist[cur_index].pose, extrinsic_b_l_, &extrinsic_b_l_[7]);
+                residual_block.emplace_back(residual_block_id, feature);
+            }
         }
     }
+
+    LOGI << "Lidar factors: BA=" << num_ba_residuals
+         << " pairwise=" << (residual_block.size() - num_ba_residuals)
+         << " total=" << residual_block.size()
+         << (complement ? " [complement ablation]" : " [paper replace]");
 
     if (is_use_prior_ && optimize_estimate_lidar_extrinsic_) {
         // 对外参添加先验
@@ -517,7 +740,7 @@ void Optimizer::addImuFactors(ceres::Problem &problem, deque<StateData> &stateda
 }
 
 ResidualOutliers Optimizer::lidarOutlierCullingByChi2(ceres::Problem &problem, LidarResiduals &residual_ids) {
-    static double chi2_threshold = 3.841; // 0.05
+    constexpr double chi2_threshold = 3.841; // 95% quantile for one degree of freedom.
 
     size_t residual_size = residual_ids.size();
     ResidualOutliers outlier_ids(residual_size);
@@ -527,21 +750,38 @@ ResidualOutliers Optimizer::lidarOutlierCullingByChi2(ceres::Problem &problem, L
             const auto &residual_id = residual_ids[k].first;
             const auto &feature     = residual_ids[k].second;
 
-            // 获取参数块和CostFunction
             vector<double *> parameter_blocks;
             problem.GetParameterBlocksForResidualBlock(residual_id, &parameter_blocks);
             const ceres::CostFunction *cost_function = problem.GetCostFunctionForResidualBlock(residual_id);
 
-            // 计算残差
-            double residual;
-            cost_function->Evaluate(parameter_blocks.data(), &residual, nullptr);
+            // Pairwise / BA Γ/√Γ: 1-DoF χ² (thr 3.841). StackedEps: N-DoF χ² on ‖r‖².
+            // feature==nullptr marks BA blocks.
+            const int nres = cost_function->num_residuals();
+            std::vector<double> residuals(static_cast<size_t>(std::max(nres, 1)), 0.0);
+            cost_function->Evaluate(parameter_blocks.data(), residuals.data(), nullptr);
 
-            // 判断粗差
             bool is_outlier = false;
-            double cost     = residual * residual;
-            if (cost > chi2_threshold) {
-                feature->setOutlier();
-                is_outlier = true;
+            if (nres == 1) {
+                is_outlier = residuals[0] * residuals[0] > chi2_threshold;
+                if (is_outlier && feature) {
+                    feature->setOutlier();
+                }
+            } else {
+                // M3 stacked-ε: sum_i r_i² ~ χ²_N. Use χ²_{0.95,N} (table + Wilson–Hilferty).
+                double chi2 = 0.0;
+                for (int i = 0; i < nres; ++i) {
+                    chi2 += residuals[static_cast<size_t>(i)] * residuals[static_cast<size_t>(i)];
+                }
+                static const double kChi2_95[] = {0.0,  3.841, 5.991, 7.815, 9.488, 11.070,
+                                                  12.592, 14.067, 15.507, 16.919, 18.307};
+                double thr_n = 0.0;
+                if (nres >= 1 && nres <= 10) {
+                    thr_n = kChi2_95[nres];
+                } else {
+                    const double n = static_cast<double>(nres);
+                    thr_n          = n * std::pow(1.0 - 2.0 / (9.0 * n) + 1.645 * std::sqrt(2.0 / (9.0 * n)), 3.0);
+                }
+                is_outlier = chi2 > thr_n;
             }
             outlier_ids[k] = std::make_pair(residual_id, is_outlier);
         }

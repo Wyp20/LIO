@@ -150,8 +150,8 @@ void LINS::setFinished() {
         lidar_viewer_->setFinished();
         lidar_viewer_thread_.join();
     }
-    task_group_.wait();
     fusion_thread_.join();
+    task_group_.wait();
 
     if (optimize_estimate_lidar_extrinsic_ || optimize_estimate_lidar_td_) {
         Quaterniond q_b_l = Rotation::matrix2quaternion(pose_b_l_.R);
@@ -448,7 +448,8 @@ void LINS::doInsMechanization(double time) {
     auto imu_pre = ins_window_.back().first;
     auto state   = ins_window_.back().second;
 
-    write_state_mutex_.lock();
+    // The previous asynchronous writer owns this batch until it completes.
+    task_group_.wait();
     write_state_buffer_.clear();
     Lock lock(imu_buffer_mutex_);
     while (true) {
@@ -467,11 +468,9 @@ void LINS::doInsMechanization(double time) {
 
         imu_pre = imu_cur;
     }
-    write_state_mutex_.unlock();
 
     // 写入文件
     task_group_.run([this]() {
-        Lock lock(write_state_mutex_);
         for (const auto &state : write_state_buffer_) {
             writeNavResult(state);
         }

@@ -1,0 +1,52 @@
+# Hesai outdoor config for BA-LINS (PointCloud2, lidar_type=4)
+# Topics aligned with configs/hesai/common.yaml
+# IMU: bag is ROS FLU; fusion.cc converts to FF-LINS Front-Right-Down.
+# Extrinsics below are q_b_l / t_b_l in that FRD body frame
+# (FLU common.yaml extrinsic transformed by diag(1,-1,-1)).
+
+outputpath: "/tmp/ba_lins_out"
+is_make_outputdir: true
+
+# Publishes /lidar/current (downsampled), /cloud_registered (dense undistorted world),
+# /lidar/map, /lidar/pose, /lidar/path (needed for RViz / cloud saver)
+is_use_visualization: true
+
+imu:
+    imudatarate: 200
+    arw: 0.1
+    vrw: 0.1
+    gbstd: 50.0
+    abstd: 50.0
+    corrtime: 1.0
+    gb_prior_std: 1500
+    ab_prior_std: 1500
+
+optimizer:
+    use_lidar_ba: true
+    use_pairwise_lidar_factor: false
+    ba_assoc_pose_refine: false
+    ba_min_adaptive_std: 5.65685425e-4
+    ba_neighbor_index: 0
+    ba_residual_mode: gamma
+    optimize_point_to_plane_std: 0.1
+    optimize_window_size: 10
+    # Extrinsics provided — keep fixed for fair eval
+    optimize_estimate_lidar_extrinsic: false
+    optimize_estimate_lidar_td: false
+    optimize_lidar_extrinsic_accurate: false
+
+lidar:
+    lidar_type: 4              # Hesai
+    scan_line: 128
+    point_filter_num: 10           # official robot demo default; 1 is too dense for 1-thread
+    nearest_distance: 1
+    farthest_distance: 100.0
+    frame_rate: 10
+    downsample_size: 0.5
+    plane_estimation_threshold: 0.1
+    is_save_pointcloud: false
+    minimum_keyframe_translation: 0.4
+    # Pb_frd = q_b_l * Pl + t_b_l ; q = (x, y, z, w) in FRD IMU frame
+    q_b_l: [0.64510360, 0.65605729, 0.27573959, 0.27820469]
+    t_b_l: [0.022846, 0.005619, -0.08427]
+    td_b_l: 0.0

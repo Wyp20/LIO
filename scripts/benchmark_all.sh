@@ -4,7 +4,7 @@ set -euo pipefail
 LIO_WS="${LIO_WS:-/home/wyp/Project_lidar_navigation/LIO}"
 export LIO_WS
 BAG_LIST="${1:-}"
-ALGOS="${ALGOS:-faster_lio fast_lio point_lio pv_lio akf_lio voxel_map_plus rvoxelmap super_lio dlio bievr ff_lins se3_lio}"
+ALGOS="${ALGOS:-faster_lio fast_lio point_lio pv_lio akf_lio voxel_map_plus rvoxelmap super_lio dlio bievr ff_lins ba_lins se3_lio}"
 MAX_SEC="${MAX_SEC:-0}"
 
 if [[ -z "$BAG_LIST" || ! -f "$BAG_LIST" ]]; then

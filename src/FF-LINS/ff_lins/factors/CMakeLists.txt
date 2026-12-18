@@ -8,7 +8,8 @@ add_library(${PROJECT_NAME} SHARED
     marginalization_info.cc
     pose_manifold.cc
     residual_block_info.cc
-    lidar_factor.cc)
+    lidar_factor.cc
+    lidar_ba_factor.cc)
 
 # common
 target_link_libraries(${PROJECT_NAME} common)

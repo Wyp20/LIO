@@ -27,6 +27,7 @@
 
 #include "lidar/lidar_feature.h"
 #include "lidar/pointcloud.h"
+#include "lidar/same_plane_association.h"
 
 #include <memory>
 #include <mutex>
@@ -143,6 +144,10 @@ public:
         return features_;
     }
 
+    std::vector<SamePlaneAssociation::Ptr> &samePlaneAssociations() {
+        return same_plane_associations_;
+    }
+
     void setFrameInMap() {
         is_in_map_ = true;
     }
@@ -185,6 +190,7 @@ private:
     PointCloudPtr pointcloud_map_full_;       // 去畸变的累积点云, lidar系
     PointCloudPtr pointcloud_map_;            // 去畸变降采样的累积点云, lidar系
     std::vector<LidarFeature::Ptr> features_; // 点云特征参数
+    std::vector<SamePlaneAssociation::Ptr> same_plane_associations_; // BA same-plane sets
 
     int num_features_;
     int num_covered_;

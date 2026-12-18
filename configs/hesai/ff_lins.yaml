@@ -22,6 +22,8 @@ imu:
     ab_prior_std: 1500
 
 optimizer:
+    use_lidar_ba: false
+    use_pairwise_lidar_factor: true
     optimize_point_to_plane_std: 0.1
     optimize_window_size: 10
     # Extrinsics provided — keep fixed for fair eval
